@@ -339,6 +339,113 @@ VectorHeatMethodSolver::transportTangentVectors(const std::vector<std::tuple<Sur
   return result;
 }
 
+VertexData<Vector2>
+VectorHeatMethodSolver::smoothestVectors(const std::vector<std::tuple<SurfacePoint, Vector2>>& sources,
+                                     double coeff) {
+
+  //ensureHaveVectorHeatSolver(); // dummy call to make sure vector heat op is built, could be optimized [TODO]
+
+  if (sources.size() == 0) {
+    return VertexData<Vector2>(mesh, Vector2::undefined());
+  }
+
+  geom.requireVertexIndices();
+
+
+  // === Setup work
+  std::unique_ptr<LinearSolver<std::complex<double>>> smoothestSolver;
+  
+  // construct the screening matrix as taking the values at the source points and penalizing deviation from them
+  SparseMatrix<double> screenOp;
+  {
+    std::vector<Eigen::Triplet<double>> triplets;
+    for (auto tup : sources) {
+      SurfacePoint point = std::get<0>(tup);
+      size_t vInd = geom.vertexIndices[point.nearestVertex()];
+      triplets.emplace_back(vInd, vInd, coeff);
+    }
+    screenOp = SparseMatrix<double>(mesh.nVertices(), mesh.nVertices());
+    screenOp.setFromTriplets(triplets.begin(), triplets.end());
+  }
+
+  // Get the ingredients
+  geom.requireVertexConnectionLaplacian();
+  SparseMatrix<std::complex<double>>& Lconn = geom.vertexConnectionLaplacian;
+  // Build the combined operator ( smoothness + screening)
+  SparseMatrix<std::complex<double>> combinedOp =
+      screenOp.cast<std::complex<double>>() + Lconn;
+
+  //std::cout << "Screening vector op: " << Eigen::MatrixXd(screenOp) << std::endl;
+  //std::cout << "Lconn vector op: " << Eigen::MatrixXcd(Lconn) << std::endl;
+  //std::cout << "CombinedOp vector op: " << Eigen::MatrixXcd(combinedOp) << std::endl;
+  //std::cout << "Laplacian:" << Lconn << std::endl;
+
+  // Check the Delaunay condition. If the mesh is Delaunay, then vectorOp is SPD, and we can use a
+  // PositiveDefiniteSolver. Otherwise, we must use a SquareSolver
+  geom.requireEdgeCotanWeights();
+  bool isDelaunay = true;
+  double minCotanWeight = std::numeric_limits<double>::max();
+  for (Edge e : mesh.edges()) {
+    minCotanWeight = std::min(minCotanWeight, geom.edgeCotanWeights[e]);
+    if (geom.edgeCotanWeights[e] < -1e-6) {
+      isDelaunay = false;
+      break;
+    }
+  }
+  geom.unrequireEdgeCotanWeights();
+
+  // Build the solver
+  if (isDelaunay) {
+    // TODO we said the matrix should be SPD if Delaunay, but SuiteSparse is failing with non-SPD error
+    // (observed by nsharp on intrinsic delaunay RamSkull100k.obj)
+    // workaround with a try-catch for now
+    try {
+      smoothestSolver.reset(new PositiveDefiniteSolver<std::complex<double>>(combinedOp));
+    } catch (const std::runtime_error&) {
+      smoothestSolver.reset(new SquareSolver<std::complex<double>>(combinedOp));
+    }
+  } else {
+    smoothestSolver.reset(new SquareSolver<std::complex<double>>(combinedOp)); // not necessarily SPD without Delaunay
+  }
+
+  
+  geom.unrequireVertexConnectionLaplacian();
+
+  // === Build the RHS
+
+  Vector<std::complex<double>> dirRHS = Vector<std::complex<double>>::Zero(mesh.nVertices());
+
+  // we build the rhs as a complex vector from sources, and multiply it by the screenOp to get the actual RHS
+  Vector<std::complex<double>> screenRHS = Vector<std::complex<double>>::Zero(mesh.nVertices());
+  for (auto tup : sources) {
+    SurfacePoint point = std::get<0>(tup);
+    std::complex<double> vec = Vector2::fromComplex(std::get<1>(tup));
+    size_t vInd = geom.vertexIndices[point.nearestVertex()]; // here we only do the nearest vertex interpolation because we assum the screening term are placed on vertices
+    screenRHS[vInd] += vec;
+  }
+  dirRHS = screenOp * screenRHS;
+
+  // == Solve the system
+
+  Vector<std::complex<double>> vecSolution = smoothestSolver->solve(dirRHS);
+
+  // smoothness value?
+  std::cout << "Smoothness energy: " << vecSolution.dot(Lconn * vecSolution) << std::endl;
+  std::cout << "Screening energy: " << (vecSolution - screenRHS).dot(screenOp.cast<std::complex<double>>() * (vecSolution - screenRHS)) << std::endl;
+
+  VertexData<Vector2> result(mesh);
+  // copy the solution to output
+  for (Vertex v : mesh.vertices()) {
+    result[v] = Vector2::fromComplex(vecSolution[geom.vertexIndices[v]]);
+  }
+
+  geom.unrequireVertexIndices();
+  return result;
+}
+
+
+
+
 VertexData<Vector2> VectorHeatMethodSolver::computeLogMap(const Vertex& sourceVert, LogMapStrategy strategy) {
   switch (strategy) {
   case LogMapStrategy::VectorHeat:

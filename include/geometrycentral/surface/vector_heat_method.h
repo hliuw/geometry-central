@@ -42,6 +42,7 @@ public:
   VertexData<Vector2> transportTangentVector(Vertex sourceVert, Vector2 sourceVec);
   VertexData<Vector2> transportTangentVectors(const std::vector<std::tuple<Vertex, Vector2>>& sources);
   VertexData<Vector2> transportTangentVectors(const std::vector<std::tuple<SurfacePoint, Vector2>>& sources);
+  VertexData<Vector2> smoothestVectors(const std::vector<std::tuple<SurfacePoint, Vector2>>& sources, double coeff=0.1);
 
   // === The Logarithmic map
   VertexData<Vector2> computeLogMap(const Vertex& sourceVert, LogMapStrategy strategy = LogMapStrategy::VectorHeat);
@@ -71,6 +72,7 @@ private:
   // Solvers
   std::unique_ptr<PositiveDefiniteSolver<double>> scalarHeatSolver;
   std::unique_ptr<LinearSolver<std::complex<double>>> vectorHeatSolver;
+  std::unique_ptr<LinearSolver<double>> smoothVectorSolver;
   std::unique_ptr<LinearSolver<double>> affineHeatSolver;
   std::unique_ptr<PositiveDefiniteSolver<double>> poissonSolver;
   SparseMatrix<double> massMat;
